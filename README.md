@@ -18,9 +18,9 @@ It asks the PMU every 10 seconds (the smart battery query, command
 
 **Status:** experimental. Run on one 17" PowerBook G4 (PowerBook5,7)
 with AmigaOS 4.1: started from WBStartup at boot, a second start while
-it runs, and Remove in Exchange. Not tested yet: Hide and Show in
-Exchange, the low-battery warning, and PowerBooks whose PMU answers in
-the 8-bit reply formats.
+it runs, Remove in Exchange, and a change of screen mode. Not tested
+yet: Hide and Show in Exchange, the low-battery warning, and PowerBooks
+whose PMU answers in the 8-bit reply formats.
 
 ## Use
 
@@ -32,14 +32,15 @@ double-click its icon.
 It is a commodity, so Exchange lists it:
 
 - "Hide" closes its window and lets go of the Workbench screen; "Show"
-  brings it back. Hide it before changing the screen mode: while the
-  window is open the screen can't close.
+  brings it back.
 - "Remove" ends it, as do Ctrl-C and `Break`.
 - Starting it a second time doesn't open a second one; the running
   copy shows its window again.
 
 The display is a small borderless window that stays on top of the title
-bar, with a copy of the bar as its background. While the right mouse
+bar, with a copy of the bar as its background. When the Workbench
+screen is about to close and reopen, as for a new screen mode, the
+window closes by itself and opens again on the new screen. While the right mouse
 button is held, it covers the right end of the menu strip.
 
 ## Requirements

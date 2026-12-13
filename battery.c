@@ -18,7 +18,9 @@
  * It is a commodity: Exchange can hide it (the window closes and lets
  * go of the screen, e.g. for a change of screen mode), show it again
  * and remove it, and a second start only brings the first one's window
- * back.  Start it from WBStartup (Prefs/WBStartup).  Battery 1 only.
+ * back.  When the Workbench screen is about to close and reopen, as for
+ * a new screen mode, it closes its window by itself and opens it again
+ * on the new screen.  Start it from WBStartup (Prefs/WBStartup).  Battery 1 only.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -26,6 +28,7 @@
 #include <dos/dos.h>
 #include <intuition/intuition.h>
 #include <intuition/screens.h>
+#include <intuition/notify.h>
 #include <graphics/gfxbase.h>
 #include <graphics/rastport.h>
 #include <graphics/layers.h>
@@ -44,7 +47,7 @@
 
 #include "pmuio.h"
 
-static const char __attribute__((used)) verstag[] = "$VER: Battery 1.1 (12.12.2026)";
+static const char __attribute__((used)) verstag[] = "$VER: Battery 1.2 (12.12.2026)";
 
 #define POLL_SECS   10
 #define WIDEST      "LOW 100% 00:00"
@@ -253,7 +256,9 @@ static void close_ui(void)
 
 int main(void)
 {
-    struct MsgPort *cxport = NULL, *tport = NULL;
+    struct MsgPort *cxport = NULL, *tport = NULL, *snport = NULL;
+    APTR snreq = NULL;
+    int reopen_in = 0;
     struct TimeRequest *tr = NULL;
     struct NewBroker nb;
     CxObj *broker = NULL;
@@ -262,7 +267,7 @@ int main(void)
     int shown_level = -2, shown_charging = -1, shown_low = -1;
     int tries, secs = 0, running = 1, visible = 1, timer_open = 0, sent = 0;
     int32 cxerr = 0;
-    uint32 sigs, cxsig, tsig;
+    uint32 sigs, cxsig, tsig, snsig;
 
     IntuitionBase = IExec->OpenLibrary("intuition.library", 50);
     GfxBase = IExec->OpenLibrary("graphics.library", 50);
@@ -280,12 +285,13 @@ int main(void)
        brings its window back) and ends here */
     cxport = IExec->AllocSysObjectTags(ASOT_PORT, TAG_DONE);
     tport = IExec->AllocSysObjectTags(ASOT_PORT, TAG_DONE);
-    if (!cxport || !tport)
+    snport = IExec->AllocSysObjectTags(ASOT_PORT, TAG_DONE);
+    if (!cxport || !tport || !snport)
         goto out;
     memset(&nb, 0, sizeof(nb));
     nb.nb_Version = NB_VERSION;
     nb.nb_Name = "Battery";
-    nb.nb_Title = "Battery 1.1";
+    nb.nb_Title = "Battery 1.2";
     nb.nb_Descr = "PowerBook battery in the title bar";
     nb.nb_Unique = NBU_UNIQUE | NBU_NOTIFY;
     nb.nb_Flags = COF_SHOW_HIDE;
@@ -320,6 +326,14 @@ int main(void)
         goto out;
     }
     ICommodities->ActivateCxObj(broker, TRUE);
+    /* Intuition tells us before the Workbench screen closes (a change
+       of screen mode) and waits for the reply: the window closes first */
+    snreq = IIntuition->StartScreenNotifyTags(
+        SNA_PubName, "Workbench",
+        SNA_MsgPort, snport,
+        SNA_Notify, SNOTIFY_BEFORE_CLOSEWB | SNOTIFY_AFTER_OPENWB | SNOTIFY_WAIT_REPLY,
+        TAG_DONE);
+    snsig = 1UL << snport->mp_SigBit;
     cxsig = 1UL << cxport->mp_SigBit;
     tsig = 1UL << tport->mp_SigBit;
 
@@ -345,9 +359,25 @@ int main(void)
         tr->Time.Microseconds = 0;
         IExec->SendIO((struct IORequest *)tr);
         sent = 1;
-        sigs = IExec->Wait(cxsig | tsig | SIGBREAKF_CTRL_C);
+        sigs = IExec->Wait(cxsig | tsig | snsig | SIGBREAKF_CTRL_C);
         if (sigs & SIGBREAKF_CTRL_C)
             running = 0;
+        if (sigs & snsig) {
+            struct ScreenNotifyMessage *sm;
+            while ((sm = (struct ScreenNotifyMessage *)IExec->GetMsg(snport))) {
+                if (sm->snm_Class == SNOTIFY_BEFORE_CLOSEWB) {
+                    close_ui();
+                    reopen_in = 5;      /* in case the screen stays after all */
+                } else if (sm->snm_Class == SNOTIFY_AFTER_OPENWB)
+                    reopen_in = 2;      /* let the new bar be drawn first */
+                IExec->ReplyMsg((struct Message *)sm);
+            }
+        }
+        if (reopen_in > 0 && (sigs & tsig) && --reopen_in == 0 && visible && !win &&
+            running && open_ui()) {
+            shown[0] = 0;
+            secs = 0;
+        }
         if (sigs & cxsig) {
             CxMsg *m;
             while ((m = (CxMsg *)IExec->GetMsg(cxport))) {
@@ -376,7 +406,7 @@ int main(void)
             }
             if (!visible && win)
                 close_ui();
-            else if (visible && !win && running && open_ui()) {
+            else if (visible && !win && running && reopen_in == 0 && open_ui()) {
                 shown[0] = 0;       /* draw at once */
                 secs = 0;
             }
@@ -396,6 +426,21 @@ out:
         IExec->CloseDevice((struct IORequest *)tr);
     if (tr)
         IExec->FreeSysObject(ASOT_IOREQUEST, tr);
+    if (snreq) {
+        /* a request that is being served can't be ended: answer and retry */
+        while (!IIntuition->EndScreenNotify(snreq)) {
+            struct Message *m;
+            while ((m = IExec->GetMsg(snport)))
+                IExec->ReplyMsg(m);
+            IDOS->Delay(5);
+        }
+    }
+    if (snport) {
+        struct Message *m;
+        while ((m = IExec->GetMsg(snport)))
+            IExec->ReplyMsg(m);
+        IExec->FreeSysObject(ASOT_PORT, snport);
+    }
     if (broker)
         ICommodities->DeleteCxObjAll(broker);
     if (cxport) {
