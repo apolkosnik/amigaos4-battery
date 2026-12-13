@@ -18,8 +18,7 @@
  * It is a commodity: Exchange can hide it (the window closes and lets
  * go of the screen, e.g. for a change of screen mode), show it again
  * and remove it, and a second start only brings the first one's window
- * back.  Start it from WBStartup, or with  Run >NIL: Battery ; Ctrl-C
- * or Break stops it too.  Battery 1 only.
+ * back.  Start it from WBStartup (Prefs/WBStartup).  Battery 1 only.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */

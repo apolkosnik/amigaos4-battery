@@ -25,14 +25,9 @@ the 8-bit reply formats.
 ## Use
 
 Copy `Battery` and its icon `Battery.info` to
-`SYS:Utilities/Commodities`, and add it in Prefs/WBStartup. From a Shell or a script:
-
-```
-Run >NIL: <NIL: SYS:Utilities/Commodities/Battery
-```
-
-Started before Workbench is loaded (from `S:User-Startup`), it waits
-for Workbench before it opens.
+`SYS:Utilities/Commodities`, add it in Prefs/WBStartup and save. It
+then starts with Workbench at every boot. To start it right away,
+double-click its icon.
 
 It is a commodity, so Exchange lists it:
 
