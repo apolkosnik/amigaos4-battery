@@ -17,26 +17,35 @@ It asks the PMU every 10 seconds (the smart battery query, command
 0x6f) and reads battery 1 only.
 
 **Status:** experimental. Run on one 17" PowerBook G4 (PowerBook5,7)
-with AmigaOS 4.1. Not tested yet: starting it from `S:User-Startup` at
-boot, the low-battery warning, and PowerBooks whose PMU answers in the
-8-bit reply formats.
+with AmigaOS 4.1: started from WBStartup at boot, a second start while
+it runs, and Remove in Exchange. Not tested yet: Hide and Show in
+Exchange, the low-battery warning, and PowerBooks whose PMU answers in
+the 8-bit reply formats.
 
 ## Use
 
+Copy `Battery` and its icon `Battery.info` to
+`SYS:Utilities/Commodities`, and add it in Prefs/WBStartup. From a Shell or a script:
+
 ```
-Run >NIL: <NIL: C:Battery
+Run >NIL: <NIL: SYS:Utilities/Commodities/Battery
 ```
 
-Put that line in `S:User-Startup` to start it at every boot; it waits
-for Workbench to be loaded before it opens. Ctrl-C or `Break` stops it.
+Started before Workbench is loaded (from `S:User-Startup`), it waits
+for Workbench before it opens.
 
-It is a small borderless window that stays on top of the title bar,
-with a copy of the bar as its background. Two things follow:
+It is a commodity, so Exchange lists it:
 
-- while the right mouse button is held, it covers the right end of the
-  menu strip;
-- the Workbench screen can't close while it runs. Stop it before
-  changing the screen mode.
+- "Hide" closes its window and lets go of the Workbench screen; "Show"
+  brings it back. Hide it before changing the screen mode: while the
+  window is open the screen can't close.
+- "Remove" ends it, as do Ctrl-C and `Break`.
+- Starting it a second time doesn't open a second one; the running
+  copy shows its window again.
+
+The display is a small borderless window that stays on top of the title
+bar, with a copy of the bar as its background. While the right mouse
+button is held, it covers the right end of the menu strip.
 
 ## Requirements
 
@@ -56,7 +65,11 @@ with a copy of the bar as its background. Two things follow:
 make CC=/path/to/ppc-amigaos-gcc
 ```
 
-Copy `Battery` to `C:`.
+The result is `Battery`.
+
+`Battery.info` in this repository was made by `mkicon` (`make mkicon`),
+which computes the picture and writes the icon with icon.library on the
+Amiga: `mkicon SYS:Utilities/Commodities/Battery`.
 
 ## See also
 
