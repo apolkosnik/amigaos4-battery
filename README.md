@@ -31,17 +31,17 @@ double-click its icon.
 
 It is a commodity, so Exchange lists it:
 
-- "Hide" closes its window and lets go of the Workbench screen; "Show"
-  brings it back.
+- "Hide" takes the display out of the bar; "Show" brings it back.
 - "Remove" ends it, as do Ctrl-C and `Break`.
 - Starting it a second time doesn't open a second one; the running
-  copy shows its window again.
+  copy shows its display again.
 
-The display is a small borderless window that stays on top of the title
-bar, with a copy of the bar as its background. When the Workbench
-screen is about to close and reopen, as for a new screen mode, the
-window closes by itself and opens again on the new screen. While the right mouse
-button is held, it covers the right end of the menu strip.
+The display is drawn into the title bar itself; there is no window. So
+the bar keeps its own look behind it, and the Workbench screen can
+close at any time, for example for a new screen mode. Intuition redraws
+the bar now and then (a new screen title, the menus); the program looks
+at its spot four times a second and draws again when that has happened,
+so the display can be missing for a moment after such a redraw.
 
 ## Requirements
 

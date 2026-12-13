@@ -2,25 +2,25 @@
  * Battery - PowerBook battery state in the Workbench screen's title bar
  * (AmigaOS 4.1).
  *
- * A small borderless window that stays on top, at the right of the
- * title bar, shows a battery picture filled in green to the charge level
- * (red when low) and what the PMU's smart battery query says (see pmu.c,
- * PMU BATTERY):
+ * At the right of the title bar, next to the depth gadget, it draws a
+ * battery picture filled in green to the charge level (red when low)
+ * and what the PMU's smart battery query says (see amigaos4-pmu, PMU
+ * BATTERY):
  *
- *   [icon] 53% 0:09            on battery, time left
- *   [icon] 58% 0:22            charging (a lightning bolt on the icon), time to full
- *   [icon] 100%                adapter connected, not charging
+ *   [icon] 53% 0:09     on battery, time left
+ *   [icon] 58% 0:22     charging (a lightning bolt on the icon), time to full
+ *   [icon] 100%         adapter connected, not charging
  *   AC, no battery
  *
  * It asks the PMU every 10 seconds and flashes the screen once when, on
  * battery, 10 % or 5 minutes are left; the text then starts with "LOW".
  *
- * It is a commodity: Exchange can hide it (the window closes and lets
- * go of the screen, e.g. for a change of screen mode), show it again
- * and remove it, and a second start only brings the first one's window
- * back.  When the Workbench screen is about to close and reopen, as for
- * a new screen mode, it closes its window by itself and opens it again
- * on the new screen.  Start it from WBStartup (Prefs/WBStartup).  Battery 1 only.
+ * It draws into the bar itself and has no window, so the bar keeps its
+ * look and the screen can close at any time (a new screen mode).
+ *
+ * It is a commodity: Exchange can hide it, show it again and remove it,
+ * and a second start only brings the first one's display back.  Start
+ * it from WBStartup (Prefs/WBStartup).  Battery 1 only.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -28,7 +28,6 @@
 #include <dos/dos.h>
 #include <intuition/intuition.h>
 #include <intuition/screens.h>
-#include <intuition/notify.h>
 #include <graphics/gfxbase.h>
 #include <graphics/rastport.h>
 #include <graphics/layers.h>
@@ -42,21 +41,24 @@
 #include <proto/graphics.h>
 #include <proto/expansion.h>
 #include <proto/commodities.h>
+#include <proto/layers.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "pmuio.h"
 
-static const char __attribute__((used)) verstag[] = "$VER: Battery 1.2 (12.12.2026)";
+static const char __attribute__((used)) verstag[] = "$VER: Battery 1.3 (12.12.2026)";
 
 #define POLL_SECS   10
 #define WIDEST      "LOW 100% 00:00"
 #define ICON_W(rp)  (3 * (rp)->TxHeight / 2 + 6)   /* battery picture and gap */
 
-struct Library *IntuitionBase, *GfxBase, *CxBase;
+struct Library *IntuitionBase, *GfxBase, *CxBase, *LayersBase;
 struct IntuitionIFace *IIntuition;
 struct GraphicsIFace *IGraphics;
 struct CommoditiesIFace *ICommodities;
+struct LayersIFace *ILayers;
 
 /* 1 if the PMU answered; text gets the line to show, *level the charge
    in percent (-1 without a battery), *low is set when the battery is
@@ -113,37 +115,58 @@ static int battery_text(char *text, size_t size, int *low, int *level, int *char
 
 /* a battery outline with a terminal on the right, filled from the left
    up to the charge level, then the text */
-static struct BitMap *bar_bm;       /* the title bar under the window */
-static int32 pen_green = -1, pen_red = -1;
+/*
+ * The display is drawn straight into the screen's title bar, not into a
+ * window of its own, so the bar keeps its own look around and behind it
+ * and the screen stays free to close.
+ *
+ * Intuition redraws the bar whenever it likes (a new screen title, a
+ * menu).  So four times a second the pixels of our spot are read back
+ * and compared with what was left there after the last drawing.  If
+ * they differ, the bar was redrawn: what is there now is the fresh
+ * background, and the display is drawn over it again.
+ */
+static uint32 *bg, *drawn;          /* the spot without and with the display */
+static int spot_w, spot_h, spot_x;  /* the spot's size and place; 0 = nothing drawn */
+static struct Screen *spot_scr;     /* the screen it is on (compared only) */
 
-static void draw(struct Window *w, struct DrawInfo *dri, const char *text, int level,
-                 int charging, int low)
+static void forget(void)
 {
-    struct RastPort *rp = w->RPort;
+    free(bg);
+    free(drawn);
+    bg = drawn = NULL;
+    spot_w = 0;
+    spot_scr = NULL;
+}
+
+static void color(struct RastPort *rp, uint32 rgb)
+{
+    IGraphics->SetRPAttrs(rp, RPTAG_APenColor, 0xff000000 | rgb, TAG_DONE);
+}
+
+/* a battery outline with a terminal on the right, filled from the left
+   up to the charge level, then the text; x1 is the right end */
+static void paint(struct RastPort *rp, struct DrawInfo *dri, int x1, int h,
+                  const char *text, int level, int charging, int low)
+{
     int len = strlen(text), tw, x, y, bh, bw, fill;
 
-    if (bar_bm)
-        IGraphics->BltBitMapRastPort(bar_bm, 0, 0, rp, 0, 0, w->Width, w->Height, 0xc0);
-    else {
-        IGraphics->SetAPen(rp, dri->dri_Pens[BARBLOCKPEN]);
-        IGraphics->RectFill(rp, 0, 0, w->Width - 1, w->Height - 1);
-    }
-    IGraphics->SetAPen(rp, dri->dri_Pens[BARDETAILPEN]);
-    IGraphics->SetBPen(rp, dri->dri_Pens[BARBLOCKPEN]);
+    IGraphics->SetFont(rp, dri->dri_Font);
     IGraphics->SetDrMd(rp, JAM1);
+    IGraphics->SetAPen(rp, dri->dri_Pens[BARDETAILPEN]);
     tw = IGraphics->TextLength(rp, text, len);
-    x = w->Width - tw - 4 > 0 ? w->Width - tw - 4 : 0;
-    IGraphics->Move(rp, x, (w->Height - rp->TxHeight) / 2 + rp->TxBaseline);
+    x = x1 - tw - 4;
+    IGraphics->Move(rp, x, (h - rp->TxHeight) / 2 + rp->TxBaseline);
     IGraphics->Text(rp, text, len);
+    if (level < 0)
+        return;
 
     bh = rp->TxHeight - 4;
     if (bh < 6)
         bh = 6;
     bw = ICON_W(rp) - 6;
     x -= ICON_W(rp);
-    y = (w->Height - bh) / 2;
-    if (level < 0 || x < 0)
-        return;
+    y = (h - bh) / 2;
     IGraphics->Move(rp, x, y);
     IGraphics->Draw(rp, x + bw - 1, y);
     IGraphics->Draw(rp, x + bw - 1, y + bh - 1);
@@ -152,9 +175,7 @@ static void draw(struct Window *w, struct DrawInfo *dri, const char *text, int l
     IGraphics->RectFill(rp, x + bw, y + bh / 4, x + bw + 1, y + bh - 1 - bh / 4);
     fill = (bw - 4) * level / 100;
     if (fill > 0) {
-        int32 pen = low ? pen_red : pen_green;
-        if (pen >= 0)
-            IGraphics->SetAPen(rp, pen);
+        color(rp, low ? 0xe02020 : 0x20c030);
         IGraphics->RectFill(rp, x + 2, y + 2, x + 1 + fill, y + bh - 3);
         IGraphics->SetAPen(rp, dri->dri_Pens[BARDETAILPEN]);
     }
@@ -170,128 +191,121 @@ static void draw(struct Window *w, struct DrawInfo *dri, const char *text, int l
     }
 }
 
-static struct Screen *scr;
-static struct DrawInfo *dri;
-static struct Window *win;
-
-/* Open the window on the default public screen. */
-static int open_ui(void)
+/* Look at the spot and draw if needed.  show = 0 takes the display out
+   of the bar.  changed = the text or picture is new. */
+static void refresh(int show, int changed, const char *text, int level, int charging, int low)
 {
+    struct Screen *scr = IIntuition->LockPubScreen("Workbench");
+    struct DrawInfo *dri;
+    struct RastPort *rp;
     struct Gadget *g;
-    int width, barh, right, left;
+    uint32 *now;
+    int w, h, x, right, intact;
 
-    if (win)
-        return 1;
-    if (!(scr = IIntuition->LockPubScreen(NULL)))
-        return 0;
-    if (!(dri = IIntuition->GetScreenDrawInfo(scr))) {
-        IIntuition->UnlockPubScreen(NULL, scr);
-        scr = NULL;
-        return 0;
+    if (!scr) {
+        forget();
+        return;
     }
-    barh = scr->BarHeight + 1;
-    width = IGraphics->TextLength(&scr->RastPort, WIDEST, strlen(WIDEST)) + 8 +
-            ICON_W(&scr->RastPort);
-    /* right up against the screen's depth gadget: its left edge from
-       the screen's gadget list, or a bar height from the right if it
-       isn't found there */
-    right = scr->Width - barh;
+    if (!scr->BarLayer || !(dri = IIntuition->GetScreenDrawInfo(scr))) {
+        IIntuition->UnlockPubScreen(NULL, scr);
+        return;
+    }
+    rp = scr->BarLayer->rp;
+    h = scr->BarHeight;
+    w = IGraphics->TextLength(&scr->RastPort, WIDEST, strlen(WIDEST)) + 8 +
+        ICON_W(&scr->RastPort);
+    /* right up against the screen's depth gadget */
+    right = scr->Width - h;
     for (g = scr->FirstGadget; g; g = g->NextGadget)
         if ((g->GadgetType & GTYP_SYSTYPEMASK) == GTYP_SDEPTH)
             right = (g->Flags & GFLG_RELRIGHT) ? scr->Width - 1 + g->LeftEdge : g->LeftEdge;
-    left = right - width;
-    /* keep what the title bar looks like there (it may be a gradient or
-       a picture) as the window's background */
-    if (scr->BarLayer && (bar_bm = IGraphics->AllocBitMap(width, barh,
-            IGraphics->GetBitMapAttr(scr->RastPort.BitMap, BMA_DEPTH), 0,
-            scr->RastPort.BitMap))) {
-        struct RastPort trp;
-        IGraphics->InitRastPort(&trp);
-        trp.BitMap = bar_bm;
-        IGraphics->ClipBlit(scr->BarLayer->rp, left, 0, &trp, 0, 0, width, barh - 1, 0xc0);
-    }
-    pen_green = IGraphics->ObtainBestPen(scr->ViewPort.ColorMap,
-        0x20000000, 0xc0000000, 0x30000000, OBP_Precision, PRECISION_GUI, TAG_DONE);
-    pen_red = IGraphics->ObtainBestPen(scr->ViewPort.ColorMap,
-        0xe0000000, 0x20000000, 0x20000000, OBP_Precision, PRECISION_GUI, TAG_DONE);
-    win = IIntuition->OpenWindowTags(NULL,
-        WA_PubScreen, scr,
-        WA_Left, left,
-        WA_Top, 0,
-        WA_Width, width,
-        WA_Height, barh - 1,
-        WA_Borderless, TRUE,
-        WA_Activate, FALSE,
-        WA_ToolBox, TRUE,
-        WA_StayTop, TRUE,
-        WA_RMBTrap, TRUE,
-        WA_SmartRefresh, TRUE,
-        TAG_DONE);
-    if (win)
-        IGraphics->SetFont(win->RPort, dri->dri_Font);
-    return win != NULL;
-}
+    x = right - w;
+    if (scr != spot_scr || w != spot_w || h != spot_h || x != spot_x)
+        forget();                           /* another screen or bar */
 
-/* Close the window and let go of the screen, so that it can close. */
-static void close_ui(void)
-{
-    if (win)
-        IIntuition->CloseWindow(win);
-    win = NULL;
-    if (scr && pen_green >= 0)
-        IGraphics->ReleasePen(scr->ViewPort.ColorMap, pen_green);
-    if (scr && pen_red >= 0)
-        IGraphics->ReleasePen(scr->ViewPort.ColorMap, pen_red);
-    pen_green = pen_red = -1;
-    if (bar_bm)
-        IGraphics->FreeBitMap(bar_bm);
-    bar_bm = NULL;
-    if (dri)
-        IIntuition->FreeScreenDrawInfo(scr, dri);
-    dri = NULL;
-    if (scr)
-        IIntuition->UnlockPubScreen(NULL, scr);
-    scr = NULL;
+    ILayers->LockLayer(0, scr->BarLayer);
+    if (x >= 0 && h > 0 && (now = malloc(w * h * 4))) {
+        IGraphics->ReadPixelArray(rp, x, 0, (uint8 *)now, 0, 0, w * 4, PIXF_A8R8G8B8, w, h);
+        intact = drawn && memcmp(now, drawn, w * h * 4) == 0;
+        if (!show) {
+            if (intact)                     /* ours is still there: take it out */
+                IGraphics->WritePixelArray((uint8 *)bg, 0, 0, w * 4, PIXF_A8R8G8B8,
+                                           rp, x, 0, w, h);
+            free(now);
+            forget();
+        } else if (intact && !changed)
+            free(now);
+        else {
+            if (intact) {                   /* new text on the old background */
+                free(now);
+                IGraphics->WritePixelArray((uint8 *)bg, 0, 0, w * 4, PIXF_A8R8G8B8,
+                                           rp, x, 0, w, h);
+            } else {                        /* the bar was redrawn: a new background */
+                free(bg);
+                bg = now;
+            }
+            if (!drawn)
+                drawn = malloc(w * h * 4);
+            if (drawn) {
+                uint32 pen = IGraphics->GetAPen(rp), mode = IGraphics->GetDrMd(rp);
+                struct TextFont *font = rp->Font;
+                paint(rp, dri, w + x, h, text, level, charging, low);
+                IGraphics->SetAPen(rp, pen);
+                IGraphics->SetDrMd(rp, mode);
+                if (font)
+                    IGraphics->SetFont(rp, font);
+                IGraphics->ReadPixelArray(rp, x, 0, (uint8 *)drawn, 0, 0, w * 4,
+                                          PIXF_A8R8G8B8, w, h);
+                spot_scr = scr;
+                spot_w = w;
+                spot_h = h;
+                spot_x = x;
+            }
+        }
+    }
+    ILayers->UnlockLayer(scr->BarLayer);
+    IIntuition->FreeScreenDrawInfo(scr, dri);
+    IIntuition->UnlockPubScreen(NULL, scr);
 }
 
 int main(void)
 {
-    struct MsgPort *cxport = NULL, *tport = NULL, *snport = NULL;
-    APTR snreq = NULL;
-    int reopen_in = 0;
+    struct MsgPort *cxport = NULL, *tport = NULL;
     struct TimeRequest *tr = NULL;
     struct NewBroker nb;
     CxObj *broker = NULL;
     char text[48], shown[48] = "";
-    int rc = RETURN_FAIL, low, was_low = 0, level, charging;
-    int shown_level = -2, shown_charging = -1, shown_low = -1;
-    int tries, secs = 0, running = 1, visible = 1, timer_open = 0, sent = 0;
+    int rc = RETURN_FAIL, low = 0, was_low = 0, level = -1, charging = 0;
+    int shown_level = -2, shown_charging = -1, shown_low = -1, changed;
+    int tries, ticks = 0, running = 1, visible = 1, timer_open = 0;
     int32 cxerr = 0;
-    uint32 sigs, cxsig, tsig, snsig;
+    uint32 sigs, cxsig, tsig;
 
     IntuitionBase = IExec->OpenLibrary("intuition.library", 50);
-    GfxBase = IExec->OpenLibrary("graphics.library", 50);
+    GfxBase = IExec->OpenLibrary("graphics.library", 54);
     CxBase = IExec->OpenLibrary("commodities.library", 50);
+    LayersBase = IExec->OpenLibrary("layers.library", 50);
     IIntuition = IntuitionBase ? (struct IntuitionIFace *)
         IExec->GetInterface(IntuitionBase, "main", 1, NULL) : NULL;
     IGraphics = GfxBase ? (struct GraphicsIFace *)
         IExec->GetInterface(GfxBase, "main", 1, NULL) : NULL;
     ICommodities = CxBase ? (struct CommoditiesIFace *)
         IExec->GetInterface(CxBase, "main", 1, NULL) : NULL;
-    if (!IIntuition || !IGraphics || !ICommodities)
+    ILayers = LayersBase ? (struct LayersIFace *)
+        IExec->GetInterface(LayersBase, "main", 1, NULL) : NULL;
+    if (!IIntuition || !IGraphics || !ICommodities || !ILayers)
         goto out;
 
     /* one copy only: a second start tells the first (CXCMD_UNIQUE, which
-       brings its window back) and ends here */
+       brings its display back) and ends here */
     cxport = IExec->AllocSysObjectTags(ASOT_PORT, TAG_DONE);
     tport = IExec->AllocSysObjectTags(ASOT_PORT, TAG_DONE);
-    snport = IExec->AllocSysObjectTags(ASOT_PORT, TAG_DONE);
-    if (!cxport || !tport || !snport)
+    if (!cxport || !tport)
         goto out;
     memset(&nb, 0, sizeof(nb));
     nb.nb_Version = NB_VERSION;
     nb.nb_Name = "Battery";
-    nb.nb_Title = "Battery 1.2";
+    nb.nb_Title = "Battery 1.3";
     nb.nb_Descr = "PowerBook battery in the title bar";
     nb.nb_Unique = NBU_UNIQUE | NBU_NOTIFY;
     nb.nb_Flags = COF_SHOW_HIDE;
@@ -312,72 +326,42 @@ int main(void)
         goto out;
     timer_open = 1;
 
-    /* started before Workbench is loaded (S:User-Startup): wait for it,
-       up to two minutes, so the bar has its final look */
+    /* started before Workbench is loaded: wait for it, up to two minutes */
     for (tries = 0; tries < 120 && !IExec->FindPort("WORKBENCH"); tries++) {
         IDOS->Delay(50);
         if (IExec->SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C)
             goto out;
     }
-    if (tries)
-        IDOS->Delay(150);
-    if (!open_ui()) {
-        printf("Battery: can't open the window\n");
-        goto out;
-    }
     ICommodities->ActivateCxObj(broker, TRUE);
-    /* Intuition tells us before the Workbench screen closes (a change
-       of screen mode) and waits for the reply: the window closes first */
-    snreq = IIntuition->StartScreenNotifyTags(
-        SNA_PubName, "Workbench",
-        SNA_MsgPort, snport,
-        SNA_Notify, SNOTIFY_BEFORE_CLOSEWB | SNOTIFY_AFTER_OPENWB | SNOTIFY_WAIT_REPLY,
-        TAG_DONE);
-    snsig = 1UL << snport->mp_SigBit;
     cxsig = 1UL << cxport->mp_SigBit;
     tsig = 1UL << tport->mp_SigBit;
 
     while (running) {
-        if (secs == 0 && battery_text(text, sizeof(text), &low, &level, &charging)) {
-            if (win && (strcmp(text, shown) != 0 || level != shown_level ||
-                        charging != shown_charging || low != shown_low)) {
-                draw(win, dri, text, level, charging, low);
-                strcpy(shown, text);
-                shown_level = level;
-                shown_charging = charging;
-                shown_low = low;
-            }
+        /* the PMU every POLL_SECS seconds, the bar four times a second */
+        if (ticks == 0 && battery_text(text, sizeof(text), &low, &level, &charging)) {
             if (low && !was_low)
                 IIntuition->DisplayBeep(NULL);
             was_low = low;
         }
-        if (++secs >= POLL_SECS)
-            secs = 0;
+        if (++ticks >= POLL_SECS * 4)
+            ticks = 0;
+        if (visible) {
+            changed = strcmp(text, shown) != 0 || level != shown_level ||
+                      charging != shown_charging || low != shown_low;
+            refresh(1, changed, text, level, charging, low);
+            strcpy(shown, text);
+            shown_level = level;
+            shown_charging = charging;
+            shown_low = low;
+        }
 
         tr->Request.io_Command = TR_ADDREQUEST;
-        tr->Time.Seconds = 1;
-        tr->Time.Microseconds = 0;
+        tr->Time.Seconds = 0;
+        tr->Time.Microseconds = 250000;
         IExec->SendIO((struct IORequest *)tr);
-        sent = 1;
-        sigs = IExec->Wait(cxsig | tsig | snsig | SIGBREAKF_CTRL_C);
+        sigs = IExec->Wait(cxsig | tsig | SIGBREAKF_CTRL_C);
         if (sigs & SIGBREAKF_CTRL_C)
             running = 0;
-        if (sigs & snsig) {
-            struct ScreenNotifyMessage *sm;
-            while ((sm = (struct ScreenNotifyMessage *)IExec->GetMsg(snport))) {
-                if (sm->snm_Class == SNOTIFY_BEFORE_CLOSEWB) {
-                    close_ui();
-                    reopen_in = 5;      /* in case the screen stays after all */
-                } else if (sm->snm_Class == SNOTIFY_AFTER_OPENWB)
-                    reopen_in = 2;      /* let the new bar be drawn first */
-                IExec->ReplyMsg((struct Message *)sm);
-            }
-        }
-        if (reopen_in > 0 && (sigs & tsig) && --reopen_in == 0 && visible && !win &&
-            running && open_ui()) {
-            shown[0] = 0;
-            secs = 0;
-        }
         if (sigs & cxsig) {
             CxMsg *m;
             while ((m = (CxMsg *)IExec->GetMsg(cxport))) {
@@ -404,43 +388,24 @@ int main(void)
                     break;
                 }
             }
-            if (!visible && win)
-                close_ui();
-            else if (visible && !win && running && reopen_in == 0 && open_ui()) {
-                shown[0] = 0;       /* draw at once */
-                secs = 0;
-            }
+            if (!visible)
+                refresh(0, 0, text, level, charging, low);
         }
         /* take the timer request back before it is used again */
         if (!IExec->CheckIO((struct IORequest *)tr))
             IExec->AbortIO((struct IORequest *)tr);
         IExec->WaitIO((struct IORequest *)tr);
         IExec->SetSignal(0, tsig);
-        sent = 0;
     }
     rc = RETURN_OK;
 out:
-    (void)sent;
-    close_ui();
+    if (IIntuition && IGraphics && ILayers)
+        refresh(0, 0, "", -1, 0, 0);        /* take the display out of the bar */
+    forget();
     if (timer_open)
         IExec->CloseDevice((struct IORequest *)tr);
     if (tr)
         IExec->FreeSysObject(ASOT_IOREQUEST, tr);
-    if (snreq) {
-        /* a request that is being served can't be ended: answer and retry */
-        while (!IIntuition->EndScreenNotify(snreq)) {
-            struct Message *m;
-            while ((m = IExec->GetMsg(snport)))
-                IExec->ReplyMsg(m);
-            IDOS->Delay(5);
-        }
-    }
-    if (snport) {
-        struct Message *m;
-        while ((m = IExec->GetMsg(snport)))
-            IExec->ReplyMsg(m);
-        IExec->FreeSysObject(ASOT_PORT, snport);
-    }
     if (broker)
         ICommodities->DeleteCxObjAll(broker);
     if (cxport) {
@@ -451,12 +416,16 @@ out:
     }
     if (tport)
         IExec->FreeSysObject(ASOT_PORT, tport);
+    if (ILayers)
+        IExec->DropInterface((struct Interface *)ILayers);
     if (ICommodities)
         IExec->DropInterface((struct Interface *)ICommodities);
     if (IGraphics)
         IExec->DropInterface((struct Interface *)IGraphics);
     if (IIntuition)
         IExec->DropInterface((struct Interface *)IIntuition);
+    if (LayersBase)
+        IExec->CloseLibrary(LayersBase);
     if (CxBase)
         IExec->CloseLibrary(CxBase);
     if (GfxBase)
