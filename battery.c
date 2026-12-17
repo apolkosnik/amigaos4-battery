@@ -48,7 +48,7 @@
 
 #include "pmuio.h"
 
-static const char __attribute__((used)) verstag[] = "$VER: Battery 1.3 (12.12.2026)";
+static const char __attribute__((used)) verstag[] = "$VER: Battery 1.4 (17.12.2026)";
 
 #define POLL_SECS   10
 #define WIDEST      "LOW 100% 00:00"
@@ -305,7 +305,7 @@ int main(void)
     memset(&nb, 0, sizeof(nb));
     nb.nb_Version = NB_VERSION;
     nb.nb_Name = "Battery";
-    nb.nb_Title = "Battery 1.3";
+    nb.nb_Title = "Battery 1.4";
     nb.nb_Descr = "PowerBook battery in the title bar";
     nb.nb_Unique = NBU_UNIQUE | NBU_NOTIFY;
     nb.nb_Flags = COF_SHOW_HIDE;
