@@ -10,10 +10,10 @@
  *   [icon] 53% 0:09     on battery, time left
  *   [icon] 58% 0:22     charging (a lightning bolt on the icon), time to full
  *   [icon] 100%         adapter connected, not charging
- *   AC, no battery
+ *   [plug]              adapter connected, no battery
  *
  * It asks the PMU every 10 seconds and flashes the screen once when, on
- * battery, 10 % or 5 minutes are left; the text then starts with "LOW".
+ * battery, 10 % or 5 minutes are left; the fill then turns red.
  *
  * It draws into the bar itself and has no window, so the bar keeps its
  * look and the screen can close at any time (a new screen mode).
@@ -48,11 +48,12 @@
 
 #include "pmuio.h"
 
-static const char __attribute__((used)) verstag[] = "$VER: Battery 1.4 (17.12.2026)";
+static const char __attribute__((used)) verstag[] = "$VER: Battery 1.5 (19.12.2026)";
 
 #define POLL_SECS   10
-#define WIDEST      "LOW 100% 00:00"
+#define WIDEST      "100% 00:00"
 #define ICON_W(rp)  (3 * (rp)->TxHeight / 2 + 6)   /* battery picture and gap */
+#define LEVEL_AC    (-2)    /* *level: adapter connected, no battery */
 
 struct Library *IntuitionBase, *GfxBase, *CxBase, *LayersBase;
 struct IntuitionIFace *IIntuition;
@@ -61,7 +62,8 @@ struct CommoditiesIFace *ICommodities;
 struct LayersIFace *ILayers;
 
 /* 1 if the PMU answered; text gets the line to show, *level the charge
-   in percent (-1 without a battery), *low is set when the battery is
+   in percent (-1 without a battery, LEVEL_AC without a battery but with
+   the adapter: a plug and no text), *low is set when the battery is
    nearly empty */
 static int battery_text(char *text, size_t size, int *low, int *level, int *charging)
 {
@@ -75,7 +77,11 @@ static int battery_text(char *text, size_t size, int *low, int *level, int *char
     if (n < 2)
         return 0;
     if (!(r[1] & 0x04)) {
-        snprintf(text, size, "%s", (r[1] & 0x01) ? "AC, no battery" : "No battery");
+        if (r[1] & 0x01) {
+            *level = LEVEL_AC;
+            text[0] = 0;
+        } else
+            snprintf(text, size, "No battery");
         return 1;
     }
     if (r[0] == 5 && n >= 10) {
@@ -99,10 +105,10 @@ static int battery_text(char *text, size_t size, int *low, int *level, int *char
             min = charge * 60 / -cur;
         *low = pct <= 10 || (min >= 0 && min <= 5);
         if (min >= 0)
-            snprintf(text, size, "%s%ld%% %ld:%02ld", *low ? "LOW " : "",
+            snprintf(text, size, "%ld%% %ld:%02ld",
                      (long)pct, (long)(min / 60), (long)(min % 60));
         else
-            snprintf(text, size, "%s%ld%%", *low ? "LOW " : "", (long)pct);
+            snprintf(text, size, "%ld%%", (long)pct);
     } else if ((r[1] & 0x02) && cur > 0 && full > charge) {
         min = (full - charge) * 60 / cur;
         *charging = 1;
@@ -144,6 +150,29 @@ static void color(struct RastPort *rp, uint32 rgb)
     IGraphics->SetRPAttrs(rp, RPTAG_APenColor, 0xff000000 | rgb, TAG_DONE);
 }
 
+/* a mains plug standing upright, drawn in outline and centred in the
+   battery picture's place: two pins on top, the body, the cord below;
+   ph is its height */
+static void plug(struct RastPort *rp, int x, int w, int y, int ph)
+{
+    int pw = (ph * 2 / 3) | 1, x0 = x + (w - pw) / 2, x1 = x0 + pw - 1,
+        cx = x0 + pw / 2, top = y + ph * 3 / 10, bot = y + ph * 3 / 4;
+
+    IGraphics->Move(rp, x0 + pw / 4, y);                   /* the pins */
+    IGraphics->Draw(rp, x0 + pw / 4, top - 1);
+    IGraphics->Move(rp, x1 - pw / 4, y);
+    IGraphics->Draw(rp, x1 - pw / 4, top - 1);
+    IGraphics->Move(rp, x0, top);                          /* the body */
+    IGraphics->Draw(rp, x1, top);
+    IGraphics->Draw(rp, x1, bot - 1);
+    IGraphics->Move(rp, x1 - 1, bot);
+    IGraphics->Draw(rp, x0 + 1, bot);
+    IGraphics->Move(rp, x0, bot - 1);
+    IGraphics->Draw(rp, x0, top);
+    IGraphics->Move(rp, cx, bot + 1);                      /* the cord */
+    IGraphics->Draw(rp, cx, y + ph - 1);
+}
+
 /* a battery outline with a terminal on the right, filled from the left
    up to the charge level, then the text; x1 is the right end */
 static void paint(struct RastPort *rp, struct DrawInfo *dri, int x1, int h,
@@ -157,8 +186,9 @@ static void paint(struct RastPort *rp, struct DrawInfo *dri, int x1, int h,
     tw = IGraphics->TextLength(rp, text, len);
     x = x1 - tw - 4;
     IGraphics->Move(rp, x, (h - rp->TxHeight) / 2 + rp->TxBaseline);
-    IGraphics->Text(rp, text, len);
-    if (level < 0)
+    if (len)
+        IGraphics->Text(rp, text, len);
+    if (level < 0 && level != LEVEL_AC)
         return;
 
     bh = rp->TxHeight - 4;
@@ -167,6 +197,11 @@ static void paint(struct RastPort *rp, struct DrawInfo *dri, int x1, int h,
     bw = ICON_W(rp) - 6;
     x -= ICON_W(rp);
     y = (h - bh) / 2;
+    if (level == LEVEL_AC) {
+        int ph = rp->TxHeight - 1;          /* taller than the battery: upright */
+        plug(rp, x, bw + 2, (h - ph) / 2, ph);
+        return;
+    }
     IGraphics->Move(rp, x, y);
     IGraphics->Draw(rp, x + bw - 1, y);
     IGraphics->Draw(rp, x + bw - 1, y + bh - 1);
@@ -276,7 +311,7 @@ int main(void)
     CxObj *broker = NULL;
     char text[48], shown[48] = "";
     int rc = RETURN_FAIL, low = 0, was_low = 0, level = -1, charging = 0;
-    int shown_level = -2, shown_charging = -1, shown_low = -1, changed;
+    int shown_level = -3, shown_charging = -1, shown_low = -1, changed;
     int tries, ticks = 0, running = 1, visible = 1, timer_open = 0;
     int32 cxerr = 0;
     uint32 sigs, cxsig, tsig;
@@ -305,7 +340,7 @@ int main(void)
     memset(&nb, 0, sizeof(nb));
     nb.nb_Version = NB_VERSION;
     nb.nb_Name = "Battery";
-    nb.nb_Title = "Battery 1.4";
+    nb.nb_Title = "Battery 1.5";
     nb.nb_Descr = "PowerBook battery in the title bar";
     nb.nb_Unique = NBU_UNIQUE | NBU_NOTIFY;
     nb.nb_Flags = COF_SHOW_HIDE;

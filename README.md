@@ -10,8 +10,8 @@ estimate.
 | picture, `53% 0:09` | on battery, 9 minutes left |
 | picture with a lightning bolt, `58% 0:22` | charging, 22 minutes to full |
 | picture, `100%` | adapter connected, not charging |
-| red fill, `LOW 8% 0:03` | on battery with 10 % or 5 minutes left; the screen flashes once |
-| `AC, no battery` | no battery in the machine |
+| red fill, `8% 0:03` | on battery with 10 % or 5 minutes left; the screen flashes once |
+| a plug | adapter connected, no battery in the machine |
 
 It asks the PMU every 10 seconds (the smart battery query, command
 0x6f) and reads battery 1 only.
