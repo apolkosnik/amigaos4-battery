@@ -10,7 +10,7 @@
  *   [icon] 53% 0:09     on battery, time left
  *   [icon] 58% 0:22     charging (a lightning bolt on the icon), time to full
  *   [icon] 100%         adapter connected, not charging
- *   [plug]              adapter connected, no battery
+ *   [plug]              no battery: the power comes from the mains
  *
  * It asks the PMU every 10 seconds and flashes the screen once when, on
  * battery, 10 % or 5 minutes are left; the fill then turns red.
@@ -48,12 +48,12 @@
 
 #include "pmuio.h"
 
-static const char __attribute__((used)) verstag[] = "$VER: Battery 1.5 (19.12.2026)";
+static const char __attribute__((used)) verstag[] = "$VER: Battery 1.6 (19.12.2026)";
 
 #define POLL_SECS   10
 #define WIDEST      "100% 00:00"
 #define ICON_W(rp)  (3 * (rp)->TxHeight / 2 + 6)   /* battery picture and gap */
-#define LEVEL_AC    (-2)    /* *level: adapter connected, no battery */
+#define LEVEL_AC    (-2)    /* *level: no battery, so on mains power */
 
 struct Library *IntuitionBase, *GfxBase, *CxBase, *LayersBase;
 struct IntuitionIFace *IIntuition;
@@ -62,8 +62,7 @@ struct CommoditiesIFace *ICommodities;
 struct LayersIFace *ILayers;
 
 /* 1 if the PMU answered; text gets the line to show, *level the charge
-   in percent (-1 without a battery, LEVEL_AC without a battery but with
-   the adapter: a plug and no text), *low is set when the battery is
+   in percent (LEVEL_AC without a battery: a plug and no text), *low is set when the battery is
    nearly empty */
 static int battery_text(char *text, size_t size, int *low, int *level, int *charging)
 {
@@ -77,11 +76,10 @@ static int battery_text(char *text, size_t size, int *low, int *level, int *char
     if (n < 2)
         return 0;
     if (!(r[1] & 0x04)) {
-        if (r[1] & 0x01) {
-            *level = LEVEL_AC;
-            text[0] = 0;
-        } else
-            snprintf(text, size, "No battery");
+        /* running without a battery means mains power, whatever the
+           adapter bit says: a Mac mini's PMU answers 00 00 */
+        *level = LEVEL_AC;
+        text[0] = 0;
         return 1;
     }
     if (r[0] == 5 && n >= 10) {
@@ -340,7 +338,7 @@ int main(void)
     memset(&nb, 0, sizeof(nb));
     nb.nb_Version = NB_VERSION;
     nb.nb_Name = "Battery";
-    nb.nb_Title = "Battery 1.5";
+    nb.nb_Title = "Battery 1.6";
     nb.nb_Descr = "PowerBook battery in the title bar";
     nb.nb_Unique = NBU_UNIQUE | NBU_NOTIFY;
     nb.nb_Flags = COF_SHOW_HIDE;
